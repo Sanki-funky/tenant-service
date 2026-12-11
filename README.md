@@ -10,6 +10,23 @@ go run ./cmd/api
 
 The server listens on port `8081` and logs JSON to stdout. Stop it with Ctrl+C: it finishes in-flight requests before exiting.
 
+## Docker
+
+```sh
+docker build -t tenant-service .
+docker run --rm -p 8081:8081 tenant-service
+```
+
+The image is built for your machine's architecture. The cluster runs on
+`linux/amd64`, so build for that when the image is going there:
+
+```sh
+docker build --platform linux/amd64 -t tenant-service .
+```
+
+The final image is based on distroless and contains only the binary. It has
+no shell, so use `kubectl logs` or `docker logs` instead of exec-ing into it.
+
 ## Configuration
 
 Settings come from environment variables. Every one is optional and has a working default, so the service starts with none set. An invalid value stops the service at startup with an error naming the variable.
