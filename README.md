@@ -8,7 +8,7 @@
 go run ./cmd/api
 ```
 
-The server listens on port `8081` and logs JSON to stdout. Stop it with Ctrl+C: it finishes in-flight requests before exiting.
+The server listens on port `8081` and logs JSON to stdout. Stop it with Ctrl+C: it finishes in-flight requests before exiting. A second Ctrl+C stops it immediately.
 
 ## Docker
 
@@ -27,6 +27,33 @@ docker build --platform linux/amd64 -t tenant-service .
 The final image is based on distroless and contains only the binary. It has
 no shell, so use `kubectl logs` or `docker logs` instead of exec-ing into it.
 
+## Kubernetes
+
+The Helm chart is in [helm/](helm/). Its defaults in `values.yaml` work on a local
+[kind](https://kind.sigs.k8s.io/) cluster. In the cloud, the dev and prod settings come from
+`platform/deploy/environments/<env>/tenant-service.yaml`, and CI sets the image. See the platform
+[deployment guide](https://github.com/Sanki-funky/platform/blob/main/docs/deployment.md).
+
+To try it locally, run this in the workspace folder (the one that contains `tenant-service/`):
+
+```sh
+kind create cluster --name sank
+docker build -t tenant-service:dev tenant-service
+kind load docker-image tenant-service:dev --name sank
+helm upgrade --install tenant tenant-service/helm -n sank --create-namespace --wait
+helm test tenant -n sank --logs
+kubectl -n sank port-forward svc/tenant 8081:8081
+```
+
+After changing the code, rebuild and load the image again, then restart the pods with
+`kubectl -n sank rollout restart deploy/tenant`. The tag stays `dev`, so Helm alone doesn't see a change.
+Remove the cluster with `kind delete cluster --name sank`.
+
+The Service is called `tenant`, so other services in the same namespace reach it at
+`http://tenant:8081`. On shutdown the pod first waits `preStopSleepSeconds` (5 s) so Kubernetes
+can stop routing to it, then gets SIGTERM and finishes in-flight requests within `SHUTDOWN_TIMEOUT`.
+`terminationGracePeriodSeconds` (30 s) must stay longer than both together.
+
 ## Configuration
 
 Settings come from environment variables. Every one is optional and has a working default, so the service starts with none set. An invalid value stops the service at startup with an error naming the variable.
@@ -43,7 +70,7 @@ Settings come from environment variables. Every one is optional and has a workin
 PORT=9090 LOG_LEVEL=debug go run ./cmd/api
 ```
 
-To add a setting, add a field to `Config` in [internal/config/config.go](internal/config/config.go) and one `read(...)` line in `FromLookup`, then document it here and in `.env.example`.
+To add a setting, add a field to `Config` in [internal/config/config.go](internal/config/config.go) and one `read(...)` line in `FromLookup`, then document it here and in `.env.example`. If it needs a value in Kubernetes, add it under `config:` in [helm/values.yaml](helm/values.yaml) too.
 
 ## Logs
 
@@ -88,6 +115,7 @@ Every request is logged with its method, path, route, status and duration. Healt
 cmd/api/              main: config, logger, wiring, signal handling
 internal/config/      environment variables -> Config
 internal/web/httpapi/ routes, health, metrics, request logging, server lifecycle
+helm/                 Helm chart: Deployment, Service, smoke test (helm test)
 ```
 
 Business code will go in `internal/domain` and `internal/usecase`, and PostgreSQL/NATS code in `internal/adapters`, as described in the platform [development guide](https://github.com/Sanki-funky/platform/blob/main/docs/development.md).
