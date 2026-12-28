@@ -40,6 +40,24 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # A real Postgres for the adapter tests. Same image as the Helm chart, from
+    # Google's copy of Docker Hub: Docker Hub limits anonymous downloads per IP,
+    # and GitHub's runners share IPs, so pulls from docker.io fail with 429.
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:19-alpine
+        env:
+          POSTGRES_USER: tenant
+          POSTGRES_PASSWORD: tenant
+          POSTGRES_DB: tenant_db
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U tenant -d tenant_db"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 15
+    env:
+      TEST_DATABASE_URL: postgres://tenant:tenant@localhost:5432/tenant_db?sslmode=disable
     steps:
       - uses: actions/checkout@v7
       - name: Check out platform (environment values)
@@ -68,6 +86,8 @@ jobs:
       - name: Lint and render the chart with the defaults, dev and prod values
         run: |
           helm lint helm --strict
+          # The setup for a database outside the cluster (Cloud SQL later) must render too.
+          helm template "$SERVICE" helm --set postgresql.enabled=false --set database.existingSecret=example > /dev/null
           for env in dev prod; do
             values=".platform/deploy/environments/$env/$REPO.yaml"
             echo "::group::$env ($values)"

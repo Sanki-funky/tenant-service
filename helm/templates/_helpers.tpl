@@ -30,3 +30,49 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/name: {{ include "tenant.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
+
+
+{{/*
+The database pod gets its own name label ("tenant-db"), so the tenant
+Service and Deployment selectors never match it.
+*/}}
+{{- define "tenant.dbFullname" -}}
+{{- printf "%s-db" (include "tenant.fullname" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "tenant.dbLabels" -}}
+helm.sh/chart: {{ include "tenant.chart" . }}
+{{ include "tenant.dbSelectorLabels" . }}
+app.kubernetes.io/component: database
+app.kubernetes.io/part-of: sank
+app.kubernetes.io/managed-by: {{ .Release.Service }}
+{{- end -}}
+
+{{- define "tenant.dbSelectorLabels" -}}
+app.kubernetes.io/name: {{ include "tenant.dbFullname" . }}
+app.kubernetes.io/instance: {{ .Release.Name }}
+{{- end -}}
+
+{{/* The Secret with DATABASE_URL: the chart's own, or one made by hand for an outside database. */}}
+{{- define "tenant.dbSecretName" -}}
+{{- if .Values.postgresql.enabled -}}
+{{ include "tenant.dbFullname" . }}
+{{- else -}}
+{{ required "set database.existingSecret when postgresql.enabled is false" .Values.database.existingSecret }}
+{{- end -}}
+{{- end -}}
+
+{{/* Env vars for the API container and the migrate initContainer. */}}
+{{- define "tenant.env" -}}
+- name: PORT
+  value: {{ .Values.port | quote }}
+{{- range $name, $value := merge (dict) .Values.config .Values.peers }}
+- name: {{ $name }}
+  value: {{ $value | quote }}
+{{- end }}
+- name: DATABASE_URL
+  valueFrom:
+    secretKeyRef:
+      name: {{ include "tenant.dbSecretName" . }}
+      key: DATABASE_URL
+{{- end -}}
