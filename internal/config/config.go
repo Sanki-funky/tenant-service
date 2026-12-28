@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"strconv"
 	"time"
@@ -18,15 +19,26 @@ import (
 // own, so they can all run side by side on one machine.
 const DefaultPort = 8081
 
+// DefaultDatabaseURL points at the local Postgres container from the README.
+const DefaultDatabaseURL = "postgres://tenant:tenant@localhost:5436/tenant_db?sslmode=disable"
+
 // Config holds every setting the service reads at startup.
 type Config struct {
 	// Port is the HTTP port for the API, health checks and metrics. PORT, default DefaultPort.
 	Port int
 	// LogLevel is the minimum level written to the log. LOG_LEVEL, default info.
 	LogLevel slog.Level
+	// RequestTimeout is how long one API request may take, database calls
+	// included. After it the client gets an error. Healthy requests need a few
+	// milliseconds. Keep it below the server's 10s limit for writing a
+	// response, or the client gets no answer at all. REQUEST_TIMEOUT, default 5s.
+	RequestTimeout time.Duration
 	// ShutdownTimeout is how long in-flight requests get to finish after
 	// SIGTERM. SHUTDOWN_TIMEOUT, default 10s.
 	ShutdownTimeout time.Duration
+	// DatabaseURL is the PostgreSQL connection URL. It holds the password, so
+	// it's never logged. DATABASE_URL, default DefaultDatabaseURL.
+	DatabaseURL string
 }
 
 // Load reads the configuration from the process environment.
@@ -42,7 +54,9 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		Port:            read(&r, "PORT", DefaultPort, parsePort),
 		LogLevel:        read(&r, "LOG_LEVEL", slog.LevelInfo, parseLevel),
+		RequestTimeout:  read(&r, "REQUEST_TIMEOUT", 5*time.Second, parsePositiveDuration),
 		ShutdownTimeout: read(&r, "SHUTDOWN_TIMEOUT", 10*time.Second, parsePositiveDuration),
+		DatabaseURL:     readSecret(&r, "DATABASE_URL", DefaultDatabaseURL, parseDatabaseURL),
 	}
 	return cfg, errors.Join(r.errs...)
 }
@@ -54,13 +68,28 @@ type reader struct {
 
 // read returns the parsed value of key, or fallback when key is unset or empty.
 func read[T any](r *reader, key string, fallback T, parse func(string) (T, error)) T {
+	return readValue(r, key, fallback, parse, true)
+}
+
+// readSecret is read for values that contain a password: its error names the
+// variable but doesn't repeat the value.
+func readSecret[T any](r *reader, key string, fallback T, parse func(string) (T, error)) T {
+	return readValue(r, key, fallback, parse, false)
+}
+
+func readValue[T any](r *reader, key string, fallback T, parse func(string) (T, error), showValue bool) T {
 	raw, ok := r.lookup(key)
 	if !ok || raw == "" {
 		return fallback
 	}
 	value, err := parse(raw)
 	if err != nil {
-		r.errs = append(r.errs, fmt.Errorf("%s=%q: %w", key, raw, err))
+		if showValue {
+			err = fmt.Errorf("%s=%q: %w", key, raw, err)
+		} else {
+			err = fmt.Errorf("%s: %w", key, err)
+		}
+		r.errs = append(r.errs, err)
 		return fallback
 	}
 	return value
@@ -88,4 +117,14 @@ func parsePositiveDuration(raw string) (time.Duration, error) {
 		return 0, errors.New("must be a positive duration such as 10s or 1m")
 	}
 	return duration, nil
+}
+
+// parseDatabaseURL accepts postgres:// and postgresql:// URLs with a host.
+// The error never includes the URL, because it contains the password.
+func parseDatabaseURL(raw string) (string, error) {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "postgres" && u.Scheme != "postgresql") || u.Host == "" {
+		return "", errors.New("must be a URL such as postgres://user:password@host:5432/database")
+	}
+	return raw, nil
 }

@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"sync/atomic"
 	"time"
@@ -29,12 +30,13 @@ type Check struct {
 // the moment Drain is called during shutdown, so Kubernetes stops sending
 // new requests before the server closes.
 type Readiness struct {
+	logger   *slog.Logger
 	checks   []Check
 	draining atomic.Bool
 }
 
-func NewReadiness(checks ...Check) *Readiness {
-	return &Readiness{checks: checks}
+func NewReadiness(logger *slog.Logger, checks ...Check) *Readiness {
+	return &Readiness{logger: logger, checks: checks}
 }
 
 // Drain marks the service as not ready for the rest of its life.
@@ -61,7 +63,11 @@ func (r *Readiness) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			if response.Checks == nil {
 				response.Checks = map[string]string{}
 			}
-			response.Checks[check.Name] = err.Error()
+			// Only the check's name: the error can hold the database's address
+			// and user, and anyone can call this through the gateway.
+			response.Checks[check.Name] = "unavailable"
+			r.logger.WarnContext(ctx, "readiness check failed",
+				slog.String("check", check.Name), slog.Any("error", err))
 			response.Status, status = "unavailable", http.StatusServiceUnavailable
 		}
 	}
