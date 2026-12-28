@@ -11,11 +11,17 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+
+	"github.com/google/uuid"
+
+	"github.com/Sanki-funky/tenant-service/internal/domain"
+	"github.com/Sanki-funky/tenant-service/internal/usecase"
 )
 
 type testAPI struct {
 	handler   http.Handler
 	readiness *Readiness
+	store     *memoryStore
 	logs      *bytes.Buffer
 }
 
@@ -23,7 +29,10 @@ func newTestAPI(checks ...Check) testAPI {
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
 	readiness := NewReadiness(checks...)
-	return testAPI{NewRouter(logger, readiness, NewMetrics()), readiness, logs}
+	store := &memoryStore{companies: map[uuid.UUID]domain.Tenant{}}
+	router := NewRouter(logger, readiness, NewMetrics(),
+		usecase.NewTenants(memoryTenants{store}), usecase.NewLocations(memoryLocations{store}))
+	return testAPI{router, readiness, store, logs}
 }
 
 func (api testAPI) do(method, path string) *httptest.ResponseRecorder {
