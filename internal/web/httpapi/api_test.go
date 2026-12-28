@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 
 	"github.com/google/uuid"
 
@@ -22,27 +23,37 @@ type memoryStore struct {
 	companies map[uuid.UUID]domain.Tenant
 	locations []domain.Location
 	err       error // returned by every call when set
+	hangs     bool  // every call waits until its context ends, like a database that stopped answering
+}
+
+// fail returns the error a call should end with, or nil if it should go on.
+func (m *memoryStore) fail(ctx context.Context) error {
+	if m.hangs {
+		<-ctx.Done()
+		return ctx.Err()
+	}
+	return m.err
 }
 
 // memoryTenants implements usecase.TenantRepository.
 type memoryTenants struct{ *memoryStore }
 
-func (m memoryTenants) Register(_ context.Context, company domain.Tenant, first domain.Location) error {
+func (m memoryTenants) Register(ctx context.Context, company domain.Tenant, first domain.Location) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.err != nil {
-		return m.err
+	if err := m.fail(ctx); err != nil {
+		return err
 	}
 	m.companies[company.ID] = company
 	m.locations = append(m.locations, first)
 	return nil
 }
 
-func (m memoryTenants) Get(_ context.Context, id uuid.UUID) (domain.Tenant, error) {
+func (m memoryTenants) Get(ctx context.Context, id uuid.UUID) (domain.Tenant, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.err != nil {
-		return domain.Tenant{}, m.err
+	if err := m.fail(ctx); err != nil {
+		return domain.Tenant{}, err
 	}
 	company, ok := m.companies[id]
 	if !ok {
@@ -54,11 +65,11 @@ func (m memoryTenants) Get(_ context.Context, id uuid.UUID) (domain.Tenant, erro
 // memoryLocations implements usecase.LocationRepository.
 type memoryLocations struct{ *memoryStore }
 
-func (m memoryLocations) Create(_ context.Context, location domain.Location) error {
+func (m memoryLocations) Create(ctx context.Context, location domain.Location) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.err != nil {
-		return m.err
+	if err := m.fail(ctx); err != nil {
+		return err
 	}
 	if _, ok := m.companies[location.TenantID]; !ok {
 		return domain.ErrTenantNotFound
@@ -72,11 +83,11 @@ func (m memoryLocations) Create(_ context.Context, location domain.Location) err
 	return nil
 }
 
-func (m memoryLocations) List(_ context.Context, tenantID uuid.UUID, limit int) ([]domain.Location, error) {
+func (m memoryLocations) List(ctx context.Context, tenantID uuid.UUID, limit int) ([]domain.Location, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.err != nil {
-		return nil, m.err
+	if err := m.fail(ctx); err != nil {
+		return nil, err
 	}
 	if _, ok := m.companies[tenantID]; !ok {
 		return nil, domain.ErrTenantNotFound
@@ -167,7 +178,13 @@ func TestRegisterTenantRejectsBadRequests(t *testing.T) {
 		{"unknown field", `{"nmae": "Lilija"}`, http.StatusBadRequest, "nmae"},
 		{"client picks the id", `{"id": "` + unknownTenant + `", "name": "Lilija"}`, http.StatusBadRequest, "id"},
 		{"wrong type", `{"name": 5}`, http.StatusBadRequest, "name must be a string"},
+		{"wrong type inside location", `{"location": {"name": 5}}`, http.StatusBadRequest, "location.name must be a string"},
+		{"location is not an object", `{"location": "Center"}`, http.StatusBadRequest, "location must be an object"},
+		{"body is not an object", `[]`, http.StatusBadRequest, "the body must be an object"},
+		{"stray brace after the object", `{"name": "Lilija", "plan": "standard", "location": {"name": "Center"}}}`, http.StatusBadRequest, "single JSON object"},
+		{"two objects", `{"name": "Lilija", "plan": "standard", "location": {"name": "Center"}} {}`, http.StatusBadRequest, "single JSON object"},
 		{"empty name", `{"name": " ", "plan": "standard", "location": {"name": "Center"}}`, http.StatusUnprocessableEntity, "name: must not be empty"},
+		{"control character in the name", `{"name": "Lil\u0000ija", "plan": "standard", "location": {"name": "Center"}}`, http.StatusUnprocessableEntity, "name: must not contain control characters"},
 		{"unknown plan", `{"name": "Lilija", "plan": "free", "location": {"name": "Center"}}`, http.StatusUnprocessableEntity, "plan: must be"},
 		{"no location", `{"name": "Lilija", "plan": "standard"}`, http.StatusUnprocessableEntity, "location.name: must not be empty"},
 	}
@@ -283,5 +300,27 @@ func TestUnexpectedErrorsAreLoggedButNotShown(t *testing.T) {
 	}
 	if !strings.Contains(api.logs.String(), "10.0.0.7") {
 		t.Error("the internal error was not logged")
+	}
+	if !strings.Contains(api.logs.String(), `"tenant_id":"`+unknownTenant+`"`) {
+		t.Error("the log doesn't say which tenant was affected")
+	}
+}
+
+// A database that stops answering must not hold requests forever.
+func TestEveryRouteGivesUpOnAHangingDatabase(t *testing.T) {
+	routes := append([]struct{ method, path, body string }{
+		{http.MethodPost, "/tenants", `{"name": "Lilija", "plan": "standard", "location": {"name": "Center"}}`},
+	}, tenantRoutes...)
+	for _, route := range routes {
+		t.Run(route.method+route.path, func(t *testing.T) {
+			// Time in the bubble is fake, so the test doesn't really wait. A
+			// route without a deadline fails with "deadlock".
+			synctest.Test(t, func(t *testing.T) {
+				api := newTestAPI()
+				api.store.hangs = true
+				response := api.call(route.method, route.path, unknownTenant, route.body)
+				expectProblem(t, response, http.StatusInternalServerError, "something went wrong")
+			})
+		})
 	}
 }

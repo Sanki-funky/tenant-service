@@ -26,6 +26,7 @@ func TestNewTenantRejectsInvalidInput(t *testing.T) {
 		{"empty name", "", "standard", "name"},
 		{"only spaces", "   ", "standard", "name"},
 		{"name too long", strings.Repeat("a", MaxNameLength+1), "standard", "name"},
+		{"control character", "Lil\x00ija", "standard", "name"},
 		{"unknown plan", "Lilija", "free", "plan"},
 		{"empty plan", "Lilija", "", "plan"},
 		{"plan in capitals", "Lilija", "PREMIUM", "plan"},
@@ -50,7 +51,7 @@ func TestNewLocationBelongsToTheTenant(t *testing.T) {
 }
 
 func TestNewLocationRejectsAnInvalidName(t *testing.T) {
-	for _, name := range []string{"", "  ", strings.Repeat("a", MaxNameLength+1)} {
+	for _, name := range []string{"", "  ", strings.Repeat("a", MaxNameLength+1), "Cen\x00ter"} {
 		_, err := NewLocation(uuid.New(), uuid.New(), name, time.Now())
 		expectInvalid(t, err, "name")
 	}

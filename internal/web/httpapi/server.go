@@ -9,13 +9,24 @@ import (
 	"time"
 )
 
+// withDeadline cancels the request's context after timeout. Without it, a
+// database that stops answering would hold the request, and its connection
+// from the pool, until the client gives up.
+func withDeadline(timeout time.Duration, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
+		defer cancel()
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
 // NewServer returns an HTTP server with timeouts, so slow clients can't hold
 // connections open forever.
 func NewServer(handler http.Handler, logger *slog.Logger) *http.Server {
 	return &http.Server{
 		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      10 * time.Second,
+		WriteTimeout:      10 * time.Second, // must stay longer than REQUEST_TIMEOUT
 		IdleTimeout:       60 * time.Second,
 		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}

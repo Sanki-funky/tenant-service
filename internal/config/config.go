@@ -28,6 +28,11 @@ type Config struct {
 	Port int
 	// LogLevel is the minimum level written to the log. LOG_LEVEL, default info.
 	LogLevel slog.Level
+	// RequestTimeout is how long one API request may take, database calls
+	// included. After it the client gets an error. Healthy requests need a few
+	// milliseconds. Keep it below the server's 10s limit for writing a
+	// response, or the client gets no answer at all. REQUEST_TIMEOUT, default 5s.
+	RequestTimeout time.Duration
 	// ShutdownTimeout is how long in-flight requests get to finish after
 	// SIGTERM. SHUTDOWN_TIMEOUT, default 10s.
 	ShutdownTimeout time.Duration
@@ -49,6 +54,7 @@ func FromLookup(lookup func(string) (string, bool)) (Config, error) {
 	cfg := Config{
 		Port:            read(&r, "PORT", DefaultPort, parsePort),
 		LogLevel:        read(&r, "LOG_LEVEL", slog.LevelInfo, parseLevel),
+		RequestTimeout:  read(&r, "REQUEST_TIMEOUT", 5*time.Second, parsePositiveDuration),
 		ShutdownTimeout: read(&r, "SHUTDOWN_TIMEOUT", 10*time.Second, parsePositiveDuration),
 		DatabaseURL:     readSecret(&r, "DATABASE_URL", DefaultDatabaseURL, parseDatabaseURL),
 	}

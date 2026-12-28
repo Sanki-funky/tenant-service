@@ -3,6 +3,7 @@ package domain
 import (
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/google/uuid"
@@ -56,7 +57,8 @@ func ParsePlan(raw string) (Plan, error) {
 
 // cleanName checks a tenant's or location's name. It's trimmed, and runs of
 // spaces inside it become one space, so "  Kavarna   Lilija " is stored as
-// "Kavarna Lilija".
+// "Kavarna Lilija". Control characters are rejected: nobody types them, and
+// Postgres can't store NUL.
 func cleanName(name string) (string, error) {
 	name = strings.Join(strings.Fields(name), " ")
 	switch {
@@ -64,6 +66,8 @@ func cleanName(name string) (string, error) {
 		return "", &ValidationError{Field: "name", Message: "must not be empty"}
 	case utf8.RuneCountInString(name) > MaxNameLength:
 		return "", &ValidationError{Field: "name", Message: "must be at most 100 characters"}
+	case strings.ContainsFunc(name, unicode.IsControl):
+		return "", &ValidationError{Field: "name", Message: "must not contain control characters"}
 	}
 	return name, nil
 }

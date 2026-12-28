@@ -77,9 +77,10 @@ func serve(ctx context.Context, cfg config.Config, logger *slog.Logger) error {
 	tenants := usecase.NewTenants(postgres.NewTenantRepository(pool))
 	locations := usecase.NewLocations(postgres.NewLocationRepository(pool))
 
-	readiness := httpapi.NewReadiness(httpapi.Check{Name: "database", Run: pool.Ping})
+	readiness := httpapi.NewReadiness(logger, httpapi.Check{Name: "database", Run: pool.Ping})
 	metrics := httpapi.NewMetrics()
-	server := httpapi.NewServer(httpapi.NewRouter(logger, readiness, metrics, tenants, locations), logger)
+	router := httpapi.NewRouter(logger, readiness, metrics, tenants, locations, cfg.RequestTimeout)
+	server := httpapi.NewServer(router, logger)
 
 	listener, err := net.Listen("tcp", fmt.Sprintf(":%d", cfg.Port))
 	if err != nil {

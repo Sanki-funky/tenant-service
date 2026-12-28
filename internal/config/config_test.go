@@ -22,6 +22,7 @@ func TestDefaultsWhenNothingIsSet(t *testing.T) {
 	want := Config{
 		Port:            DefaultPort,
 		LogLevel:        slog.LevelInfo,
+		RequestTimeout:  5 * time.Second,
 		ShutdownTimeout: 10 * time.Second,
 		DatabaseURL:     DefaultDatabaseURL,
 	}
@@ -34,6 +35,7 @@ func TestReadsValuesFromEnvironment(t *testing.T) {
 	cfg, err := FromLookup(env(map[string]string{
 		"PORT":             "9090",
 		"LOG_LEVEL":        "DEBUG",
+		"REQUEST_TIMEOUT":  "2s",
 		"SHUTDOWN_TIMEOUT": "30s",
 		"DATABASE_URL":     "postgresql://app:pw@tenant-db:5432/tenant_db",
 	}))
@@ -43,6 +45,7 @@ func TestReadsValuesFromEnvironment(t *testing.T) {
 	want := Config{
 		Port:            9090,
 		LogLevel:        slog.LevelDebug,
+		RequestTimeout:  2 * time.Second,
 		ShutdownTimeout: 30 * time.Second,
 		DatabaseURL:     "postgresql://app:pw@tenant-db:5432/tenant_db",
 	}
@@ -62,13 +65,14 @@ func TestReportsEveryInvalidValue(t *testing.T) {
 	_, err := FromLookup(env(map[string]string{
 		"PORT":             "80a",
 		"LOG_LEVEL":        "loud",
+		"REQUEST_TIMEOUT":  "0s",
 		"SHUTDOWN_TIMEOUT": "-5s",
 		"DATABASE_URL":     "mysql://localhost/db",
 	}))
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	for _, key := range []string{"PORT", "LOG_LEVEL", "SHUTDOWN_TIMEOUT", "DATABASE_URL"} {
+	for _, key := range []string{"PORT", "LOG_LEVEL", "REQUEST_TIMEOUT", "SHUTDOWN_TIMEOUT", "DATABASE_URL"} {
 		if !strings.Contains(err.Error(), key) {
 			t.Errorf("error %q does not mention %s", err, key)
 		}

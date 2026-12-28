@@ -218,7 +218,9 @@ components:
       type: string
       minLength: 1
       maxLength: 100
-      description: Extra spaces are removed before it's saved.
+      description: |
+        Extra spaces are removed before it's saved. Control characters aren't
+        allowed.
 
     Plan:
       type: string

@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -28,10 +29,10 @@ type testAPI struct {
 func newTestAPI(checks ...Check) testAPI {
 	logs := &bytes.Buffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
-	readiness := NewReadiness(checks...)
+	readiness := NewReadiness(logger, checks...)
 	store := &memoryStore{companies: map[uuid.UUID]domain.Tenant{}}
 	router := NewRouter(logger, readiness, NewMetrics(),
-		usecase.NewTenants(memoryTenants{store}), usecase.NewLocations(memoryLocations{store}))
+		usecase.NewTenants(memoryTenants{store}), usecase.NewLocations(memoryLocations{store}), 5*time.Second)
 	return testAPI{router, readiness, store, logs}
 }
 
@@ -75,7 +76,7 @@ func TestReadyWithPassingChecks(t *testing.T) {
 
 func TestReadyFailsWhenACheckFails(t *testing.T) {
 	api := newTestAPI(
-		Check{Name: "database", Run: func(context.Context) error { return errors.New("connection refused") }},
+		Check{Name: "database", Run: func(context.Context) error { return errors.New("connection to 10.0.0.7 refused") }},
 		Check{Name: "nats", Run: func(context.Context) error { return nil }},
 	)
 	response := api.do(http.MethodGet, "/health/ready")
@@ -83,8 +84,14 @@ func TestReadyFailsWhenACheckFails(t *testing.T) {
 		t.Fatalf("status = %d, want 503", response.Code)
 	}
 	body := readyBody(t, response)
-	if body.Checks["database"] != "connection refused" {
-		t.Errorf("checks = %v, want the database error", body.Checks)
+	if body.Checks["database"] != "unavailable" {
+		t.Errorf("checks = %v, want the database unavailable", body.Checks)
+	}
+	if strings.Contains(response.Body.String(), "10.0.0.7") {
+		t.Error("the response shows the internal error")
+	}
+	if !strings.Contains(api.logs.String(), "10.0.0.7") {
+		t.Error("the internal error was not logged")
 	}
 	if _, listed := body.Checks["nats"]; listed {
 		t.Errorf("checks = %v, passing checks should not be listed", body.Checks)

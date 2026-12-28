@@ -14,7 +14,7 @@ import (
 // failing, and Serve returns nil.
 func TestServeShutsDownGracefully(t *testing.T) {
 	logger := slog.New(slog.NewJSONHandler(io.Discard, nil))
-	readiness := NewReadiness()
+	readiness := NewReadiness(logger)
 	started, release := make(chan struct{}), make(chan struct{})
 
 	mux := http.NewServeMux()
@@ -77,7 +77,7 @@ func TestServeReturnsListenerErrors(t *testing.T) {
 	}
 	listener.Close() // Serve fails straight away on a closed listener
 	err = Serve(context.Background(), NewServer(http.NewServeMux(), logger), listener,
-		NewReadiness(), time.Second, logger)
+		NewReadiness(logger), time.Second, logger)
 	if err == nil {
 		t.Error("expected an error from a closed listener")
 	}

@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
+	"reflect"
 
 	"github.com/Sanki-funky/tenant-service/internal/domain"
+	"github.com/Sanki-funky/tenant-service/internal/tenant"
 )
 
 // problem is an error response in the standard "problem details" format
@@ -39,8 +42,12 @@ func writeError(w http.ResponseWriter, r *http.Request, logger *slog.Logger, err
 	case errors.Is(err, domain.ErrLocationNameTaken):
 		writeProblem(w, http.StatusConflict, domain.ErrLocationNameTaken.Error())
 	default:
-		logger.ErrorContext(r.Context(), "request failed",
-			slog.String("method", r.Method), slog.String("path", r.URL.Path), slog.Any("error", err))
+		attrs := []slog.Attr{slog.String("method", r.Method), slog.String("path", r.URL.Path), slog.Any("error", err)}
+		// POST /tenants has no tenant yet; every other route does.
+		if id, noTenant := tenant.FromContext(r.Context()); noTenant == nil {
+			attrs = append(attrs, slog.String("tenant_id", id.String()))
+		}
+		logger.LogAttrs(r.Context(), slog.LevelError, "request failed", attrs...)
 		writeProblem(w, http.StatusInternalServerError, "something went wrong; try again later")
 	}
 }
@@ -64,14 +71,33 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		case errors.As(err, &syntax):
 			return errors.New("the body is not valid JSON")
 		case errors.As(err, &wrongType):
-			return fmt.Errorf("%s must be a %s", wrongType.Field, wrongType.Type)
+			return errors.New(wrongTypeDetail(wrongType))
 		default:
 			// Unknown fields, an empty body or a cut-off body.
 			return fmt.Errorf("invalid body: %v", err)
 		}
 	}
-	if decoder.More() {
+	// Reading on must hit the end of the body. decoder.More() isn't enough: it
+	// also says no when the next character is a stray "}" or "]".
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
 		return errors.New("the body must contain a single JSON object")
 	}
 	return nil
+}
+
+// wrongTypeDetail says which field has the wrong JSON type. json's own message
+// names our Go types, which mean nothing to the client.
+func wrongTypeDetail(err *json.UnmarshalTypeError) string {
+	field := err.Field
+	if field == "" {
+		field = "the body"
+	}
+	switch err.Type.Kind() {
+	case reflect.String:
+		return field + " must be a string"
+	case reflect.Struct:
+		return field + " must be an object"
+	default:
+		return field + " has the wrong type"
+	}
 }
