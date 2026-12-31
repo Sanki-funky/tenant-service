@@ -1,12 +1,15 @@
 package httpapi
 
 import (
+	"bufio"
 	"context"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -92,4 +95,54 @@ func waitFor(t *testing.T, condition func() bool) {
 		}
 		time.Sleep(5 * time.Millisecond)
 	}
+}
+
+// pipeListener hands out one connection, so the test can use fake time. A real
+// socket would make it wait for the real timeouts.
+type pipeListener struct {
+	conns  chan net.Conn
+	closed chan struct{}
+}
+
+func (l pipeListener) Accept() (net.Conn, error) {
+	select {
+	case conn := <-l.conns:
+		return conn, nil
+	case <-l.closed:
+		return nil, net.ErrClosed
+	}
+}
+
+func (l pipeListener) Close() error   { close(l.closed); return nil }
+func (l pipeListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// A client that sends the headers and then stops in the middle of the body
+// must get an answer instead of holding its handler forever.
+func TestAStalledBodyIsAnsweredInTime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, server := net.Pipe()
+		listener := pipeListener{conns: make(chan net.Conn, 1), closed: make(chan struct{})}
+		listener.conns <- server
+		httpServer := NewServer(newTestAPI().handler, slog.New(slog.DiscardHandler))
+		go func() { _ = httpServer.Serve(listener) }()
+		defer func() {
+			client.Close()
+			httpServer.Close()
+			time.Sleep(time.Second) // the server waits a moment before it closes a connection
+		}()
+
+		start := time.Now()
+		_, _ = io.WriteString(client, "POST /tenants HTTP/1.1\r\nHost: tenant\r\nContent-Length: 100\r\n\r\n{\"name\":")
+
+		_ = client.SetReadDeadline(start.Add(time.Hour))
+		response, err := http.ReadResponse(bufio.NewReader(client), nil)
+		if err != nil {
+			t.Fatalf("no answer after %v: %v", time.Since(start), err)
+		}
+		defer response.Body.Close()
+		body, _ := io.ReadAll(response.Body)
+		if response.StatusCode != http.StatusBadRequest || !strings.Contains(string(body), "took too long") {
+			t.Errorf("after %v: status = %d, body %s", time.Since(start), response.StatusCode, body)
+		}
+	})
 }

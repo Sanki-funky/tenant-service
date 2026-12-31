@@ -24,11 +24,11 @@ func withDeadline(timeout time.Duration, next http.Handler) http.Handler {
 // connections open forever.
 func NewServer(handler http.Handler, logger *slog.Logger) *http.Server {
 	return &http.Server{
-		Handler:           handler,
-		ReadHeaderTimeout: 5 * time.Second,
-		WriteTimeout:      10 * time.Second, // must stay longer than REQUEST_TIMEOUT
-		IdleTimeout:       60 * time.Second,
-		ErrorLog:          slog.NewLogLogger(logger.Handler(), slog.LevelError),
+		Handler:      handler,
+		ReadTimeout:  5 * time.Second,  // headers and body; the context's deadline doesn't stop a read
+		WriteTimeout: 10 * time.Second, // must stay longer than REQUEST_TIMEOUT
+		IdleTimeout:  60 * time.Second,
+		ErrorLog:     slog.NewLogLogger(logger.Handler(), slog.LevelError),
 	}
 }
 
