@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"reflect"
 
 	"github.com/Sanki-funky/tenant-service/internal/domain"
@@ -68,6 +69,9 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst any) error {
 		switch {
 		case errors.As(err, &maxBytes):
 			return fmt.Errorf("the body must be at most %d bytes", maxBytes.Limit)
+		case errors.Is(err, os.ErrDeadlineExceeded):
+			// The server's ReadTimeout. The error itself names our addresses.
+			return errors.New("the body took too long to arrive")
 		case errors.As(err, &syntax):
 			return errors.New("the body is not valid JSON")
 		case errors.As(err, &wrongType):
